@@ -1,12 +1,8 @@
 """
-benchmark.py — Compare round-robin vs consistent-hashing routing.
+benchmark.py — Compare round-robin vs consistent-hash routing.
 
-Sends 200 requests to the gateway:
-  Phase 1: 100 requests with no X-Session-ID  → gateway uses round-robin
-  Phase 2: 100 requests cycling 10 session IDs → gateway uses consistent hashing
-
-Measures average latency + p95 for each phase and reads cache_hit_total
-from /metrics to show the session-affinity benefit of consistent hashing.
+Phase 1: requests with no X-Session-ID  → gateway uses round-robin
+Phase 2: requests cycling 10 session IDs → gateway uses consistent hashing
 
 Requires gateway.py to be running: python3 gateway.py
 """
@@ -22,11 +18,10 @@ GATEWAY = "http://localhost:8000"
 COMPLETIONS_URL = f"{GATEWAY}/v1/chat/completions"
 METRICS_URL = f"{GATEWAY}/metrics"
 
-CONCURRENCY = 3    # requests in flight at once (local Ollama — no rate limit)
-NUM_REQUESTS = 30  # per phase
-NUM_SESSIONS = 10  # distinct session IDs for the consistent-hashing phase
+CONCURRENCY = 3
+NUM_REQUESTS = 30
+NUM_SESSIONS = 10
 
-# Short prompt so the benchmark stays fast without sacrificing realism.
 PAYLOAD = {
     "model": "llama3.2",
     "messages": [{"role": "user", "content": "Reply with one word only: hello"}],
@@ -36,11 +31,9 @@ PAYLOAD = {
 
 
 async def send_one(client: httpx.AsyncClient, session_id: Optional[str]) -> float:
-    """Send one request and return wall-clock latency in seconds."""
     headers = {"Content-Type": "application/json"}
     if session_id:
         headers["X-Session-ID"] = session_id
-
     t0 = time.perf_counter()
     r = await client.post(COMPLETIONS_URL, json=PAYLOAD, headers=headers)
     r.raise_for_status()
@@ -52,14 +45,10 @@ async def run_phase(
     session_ids: List[Optional[str]],
     label: str,
 ) -> List[float]:
-    """
-    Run all requests for one phase with bounded concurrency.
-
-    asyncio.Semaphore(CONCURRENCY) ensures at most CONCURRENCY requests are
-    in flight at any moment — realistic load without overwhelming the gateway.
-    """
     latencies: List[float] = []
     errors = 0
+    # Semaphore bounds concurrency so we measure realistic parallel load
+    # without firing all requests simultaneously.
     sem = asyncio.Semaphore(CONCURRENCY)
 
     async def bounded(sid: Optional[str]) -> None:
@@ -81,7 +70,6 @@ async def run_phase(
 
 
 def _sum_metric(metrics_text: str, metric_name: str) -> float:
-    """Sum a Prometheus counter across all label combinations."""
     total = 0.0
     for line in metrics_text.splitlines():
         if line.startswith(f"{metric_name}{{"):
@@ -132,7 +120,6 @@ def print_table(
 
 async def main() -> None:
     async with httpx.AsyncClient(timeout=60.0) as client:
-        # Confirm gateway is reachable before starting.
         try:
             r = await client.get(f"{GATEWAY}/health")
             r.raise_for_status()
@@ -143,17 +130,12 @@ async def main() -> None:
             print("Start it first:  python3 gateway.py")
             return
 
-        # Phase 1 — Round-robin: no session IDs, gateway distributes evenly.
         rr_sessions: List[Optional[str]] = [None] * NUM_REQUESTS
         rr_latencies = await run_phase(client, rr_sessions, "Phase 1 — Round-robin")
 
-        # Snapshot cache_hit_total before phase 2 so we can compute the delta.
         metrics_before = (await client.get(METRICS_URL)).text
         hits_before = _sum_metric(metrics_before, "cache_hit_total")
 
-        # Phase 2 — Consistent hashing: 10 sessions × 10 requests each.
-        # "session-0" always routes to the same worker, so requests 2-10 for
-        # each session are cache hits (session affinity is working).
         ch_sessions = [f"session-{i % NUM_SESSIONS}" for i in range(NUM_REQUESTS)]
         ch_latencies = await run_phase(client, ch_sessions, "Phase 2 — Consistent hashing")
 

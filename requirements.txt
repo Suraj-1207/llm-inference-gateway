@@ -1,0 +1,8 @@
+groq==1.0.0
+openai==2.38.0
+PyGithub==2.9.1
+requests
+fastapi==0.128.8
+uvicorn==0.39.0
+httpx==0.28.1
+prometheus-client==0.14.1

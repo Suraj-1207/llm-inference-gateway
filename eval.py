@@ -1,7 +1,7 @@
 """
 eval.py — Offline evaluation harness for the PR summariser.
 
-Runs the summariser against 5 fixed public PRs, scores each summary with
+Runs the summariser against fixed public PRs, scores each summary with
 an LLM judge, saves results to evals/results.jsonl, and prints a table.
 """
 
@@ -15,10 +15,8 @@ from groq import Groq
 from github_fetcher import get_pr_data
 
 
-# --- Configuration ------------------------------------------------------------
-
 MODEL = "llama-3.3-70b-versatile"
-DIFF_CAP = 40_000  # same cap used across all scripts in this project
+DIFF_CAP = 40_000
 
 TEST_PRS = [
     {"repo": "psf/requests",             "pr": 6710},
@@ -26,20 +24,14 @@ TEST_PRS = [
     {"repo": "encode/httpx",             "pr": 3200},
     {"repo": "httpie/cli",               "pr": 1584},
     {"repo": "tiangolo/fastapi",         "pr": 12000},
-    {"repo": "Suraj-1207/pr-agent-test", "pr": 1},    # tiny PR — expect lower scores
+    {"repo": "Suraj-1207/pr-agent-test", "pr": 1},
 ]
 
 EVALS_DIR = "evals"
 RESULTS_FILE = os.path.join(EVALS_DIR, "results.jsonl")
 
 
-# --- Summariser ---------------------------------------------------------------
-
 def summarise(pr_data: dict, client: Groq) -> str:
-    """
-    Generate a plain-text summary of the PR using a single Groq call.
-    No agent loop — just one system + user message, one response.
-    """
     diff = pr_data["diff"]
     if len(diff) > DIFF_CAP:
         diff = diff[:DIFF_CAP] + f"\n\n[diff truncated — {len(diff) - DIFF_CAP} chars omitted]"
@@ -73,37 +65,15 @@ def summarise(pr_data: dict, client: Groq) -> str:
     return response.choices[0].message.content.strip()
 
 
-# --- LLM-as-judge scorer ------------------------------------------------------
+# LLM-as-judge works because the model can assess whether a summary is grounded
+# in the diff and would help a reviewer — things hard to check with deterministic rules.
+# Known limitations: self-serving bias (same model judging its own output),
+# no ground truth, and prompt sensitivity. Treat scores as relative signals.
 #
-# Why LLM-as-judge works:
-#   The judge has seen thousands of code reviews in training and can assess
-#   whether a summary is grounded in the diff, covers the important changes,
-#   and would actually help a reviewer — all things that are hard to check
-#   with deterministic rules.
-#
-# Limitations to be aware of:
-#   - Self-serving bias: the judge is the same model that wrote the summary,
-#     so it may rate its own output generously.
-#   - No ground truth: there is no "correct" score to verify against.
-#   - Prompt sensitivity: small wording changes in the judge prompt can shift
-#     scores noticeably. Treat scores as relative signals, not absolute truth.
-#   - Consistency: the same (diff, summary) pair can score differently across
-#     runs due to sampling randomness.
-
+# Few-shot examples are passed as real user/assistant turns rather than described
+# in the system prompt — models follow demonstrated patterns far more reliably
+# than textual scoring instructions.
 def score(pr_data: dict, summary: str, client: Groq) -> dict:
-    """
-    Ask the LLM to score the summary on three dimensions (1-5 each).
-    Returns a dict with keys: accuracy, usefulness, missed_issues, and per-dimension reasons.
-
-    We pass the full diff so the judge can verify the summary against actual changes,
-    not just assess the summary text in isolation.
-
-    Few-shot examples are passed as real conversation turns (user/assistant pairs)
-    rather than described in the system prompt. This works better because the model
-    has learned from training to follow patterns it sees in conversation history —
-    it will mirror the scoring style of the examples much more reliably than it
-    follows textual instructions about what scores should look like.
-    """
     diff = pr_data["diff"]
     if len(diff) > DIFF_CAP:
         diff = diff[:DIFF_CAP] + "\n\n[diff truncated]"
@@ -123,11 +93,6 @@ def score(pr_data: dict, summary: str, client: Groq) -> dict:
         "\"usefulness\": N, \"usefulness_reason\": \"...\", "
         "\"missed_issues\": N, \"missed_issues_reason\": \"...\"}"
     )
-
-    # --- Few-shot examples as conversation turns ----------------------------
-    # Each example is a user message (diff + summary) followed by an assistant
-    # message (the correct JSON scores). Three examples anchor the full range:
-    # bad (1-2), average (3), good (4-5).
 
     ex1_user = (
         "=== PR DIFF ===\n"
@@ -195,7 +160,6 @@ def score(pr_data: dict, summary: str, client: Groq) -> dict:
         "missed_issues": 4,
         "missed_issues_reason": "Correctly flags missing tests and the multiple-@ edge case but doesn't mention empty-local-part handling.",
     })
-    # -------------------------------------------------------------------------
 
     actual_user = (
         f"=== PR DIFF ===\n"
@@ -221,15 +185,11 @@ def score(pr_data: dict, summary: str, client: Groq) -> dict:
     return json.loads(response.choices[0].message.content)
 
 
-# --- Persistence --------------------------------------------------------------
-
 def save_result(result: dict) -> None:
     os.makedirs(EVALS_DIR, exist_ok=True)
     with open(RESULTS_FILE, "a") as f:
         f.write(json.dumps(result) + "\n")
 
-
-# --- Table printer ------------------------------------------------------------
 
 def print_table(results: list) -> None:
     if not results:
@@ -271,8 +231,6 @@ def print_table(results: list) -> None:
         )
     print()
 
-
-# --- Entry point --------------------------------------------------------------
 
 def main() -> None:
     github_token = os.environ.get("GITHUB_TOKEN") or (sys.argv[1] if len(sys.argv) > 1 else None)
