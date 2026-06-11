@@ -10,6 +10,17 @@ A GitHub PR review agent with an LLM inference gateway. Built in Python using Gr
 - **Evaluates** summary quality with an LLM-as-judge harness
 - **Routes** inference requests across 3 Ollama workers using consistent hashing
 
+## Results
+
+KV-cache-aware routing vs round-robin on 3 local Ollama workers (Apple M1 Pro):
+
+| Strategy           | Avg latency | p95    | Cache hit rate |
+|--------------------|-------------|--------|----------------|
+| Round-robin        | 3.511s      | 33.9s  | —              |
+| Consistent hashing | 0.133s      | 0.155s | 67%            |
+
+**96.2% faster** on cache-warm sessions.
+
 ## Project structure
 
 ```
